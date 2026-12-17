@@ -109,6 +109,7 @@ public class LarpCodeService extends Service {
                 "bun -e 'Bun.serve({port:4096,fetch(){return new Response(\"<h1>LarpCode Android Ready</h1><p>Bun \"+Bun.version+\" running on ARM64 proot!</p>\",{headers:{\"content-type\":\"text/html\"}})}})'"
             );
             pb.environment().put("PROOT_TMP_DIR", tmpDir.getAbsolutePath());
+            pb.environment().put("LD_LIBRARY_PATH", getApplicationInfo().nativeLibraryDir);
             pb.redirectErrorStream(true);
             serverProcess = pb.start();
             setStatus("READY");
