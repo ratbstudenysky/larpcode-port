@@ -23,7 +23,7 @@ import java.util.zip.ZipInputStream;
 public class LarpCodeService extends Service {
     private static final String TAG = "LarpCodeService";
     private static final String CHANNEL_ID = "larpcode_server";
-    private static final String ROOTFS_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.1-base-arm64.tar.gz";
+    private static final String ROOTFS_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.4-base-arm64.tar.gz";
     private static final String BUN_URL = "https://github.com/oven-sh/bun/releases/latest/download/bun-linux-aarch64.zip";
 
     private Process serverProcess;
