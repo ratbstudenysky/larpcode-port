@@ -10,11 +10,11 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.util.Log;
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
@@ -23,8 +23,6 @@ import java.util.zip.ZipInputStream;
 public class LarpCodeService extends Service {
     private static final String TAG = "LarpCodeService";
     private static final String CHANNEL_ID = "larpcode_server";
-    private static final String ROOTFS_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.4-base-arm64.tar.gz";
-    private static final String BUN_URL = "https://github.com/oven-sh/bun/releases/latest/download/bun-linux-aarch64.zip";
 
     private Process serverProcess;
     private PowerManager.WakeLock wakeLock;
@@ -62,36 +60,34 @@ public class LarpCodeService extends Service {
             File prootBin = new File(getApplicationInfo().nativeLibraryDir, "libproot.so");
             File rootfs = new File(filesDir, "rootfs");
             File bunBin = new File(rootfs, "root/.bun/bin/bun");
+            File marker = new File(filesDir, ".bootstrapped");
             File tmpDir = new File(filesDir, "tmp");
             if (!tmpDir.exists()) tmpDir.mkdirs();
 
-            if (!rootfs.exists() || !new File(rootfs, "bin/bash").exists()) {
-                setStatus("Downloading Ubuntu 24.04 ARM64 rootfs (~30 MB)...");
-                File rootfsTarGz = new File(tmpDir, "rootfs.tar.gz");
-                downloadFile(ROOTFS_URL, rootfsTarGz);
-                setStatus("Extracting Ubuntu rootfs...");
-                extractTarGz(rootfsTarGz, rootfs);
-                rootfsTarGz.delete();
+            if (!marker.exists() || !bunBin.exists()) {
+                setStatus("Extracting bundled Ubuntu 24.04 ARM64 rootfs...");
+                try (InputStream is = new BufferedInputStream(getAssets().open("rootfs.tar.gz"))) {
+                    extractTarGz(is, rootfs);
+                }
 
-                // Configure DNS for proot
                 File resolvConf = new File(rootfs, "etc/resolv.conf");
                 if (resolvConf.getParentFile() != null) resolvConf.getParentFile().mkdirs();
                 try (FileOutputStream fos = new FileOutputStream(resolvConf)) {
                     fos.write("nameserver 8.8.8.8\nnameserver 1.1.1.1\n".getBytes(StandardCharsets.UTF_8));
                 }
-            }
 
-            if (!bunBin.exists()) {
-                setStatus("Downloading Bun (linux-aarch64)...");
-                File bunZip = new File(tmpDir, "bun.zip");
-                downloadFile(BUN_URL, bunZip);
-                setStatus("Extracting Bun...");
-                extractBunFromZip(bunZip, bunBin);
-                bunZip.delete();
+                setStatus("Extracting bundled Bun (linux-aarch64)...");
+                try (InputStream is = new BufferedInputStream(getAssets().open("bun.zip"))) {
+                    extractBunFromZip(is, bunBin);
+                }
                 bunBin.setExecutable(true, false);
+
+                try (FileOutputStream fos = new FileOutputStream(marker)) {
+                    fos.write("ok".getBytes(StandardCharsets.UTF_8));
+                }
             }
 
-            setStatus("Starting Bun + LarpCode server on :4096...");
+            setStatus("Starting Bun server on :4096...");
             ProcessBuilder pb = new ProcessBuilder(
                 prootBin.getAbsolutePath(),
                 "--link2symlink",
@@ -112,32 +108,26 @@ public class LarpCodeService extends Service {
             pb.environment().put("LD_LIBRARY_PATH", getApplicationInfo().nativeLibraryDir);
             pb.redirectErrorStream(true);
             serverProcess = pb.start();
-            setStatus("READY");
-            serverProcess.waitFor();
+
+            StringBuilder logBuf = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(serverProcess.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    Log.i(TAG, "proot: " + line);
+                    logBuf.append(line).append("\n");
+                }
+            }
+            int code = serverProcess.waitFor();
+            setStatus("proot exited (" + code + "):\n" + logBuf.toString());
         } catch (Exception e) {
             Log.e(TAG, "Bootstrap/start failed", e);
             setStatus("ERROR: " + e.getMessage());
         }
     }
 
-    private void downloadFile(String urlStr, File dest) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        try (InputStream in = new BufferedInputStream(conn.getInputStream());
-             FileOutputStream out = new FileOutputStream(dest)) {
-            byte[] buf = new byte[8192];
-            int len;
-            while ((len = in.read(buf)) != -1) {
-                out.write(buf, 0, len);
-            }
-        }
-    }
-
-    private void extractBunFromZip(File zipFile, File destBun) throws Exception {
+    private void extractBunFromZip(InputStream rawIn, File destBun) throws Exception {
         if (destBun.getParentFile() != null) destBun.getParentFile().mkdirs();
-        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new java.io.FileInputStream(zipFile)))) {
+        try (ZipInputStream zis = new ZipInputStream(rawIn)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (!entry.isDirectory() && entry.getName().endsWith("/bun")) {
@@ -152,9 +142,9 @@ public class LarpCodeService extends Service {
         }
     }
 
-    private void extractTarGz(File tarGz, File destDir) throws Exception {
+    private void extractTarGz(InputStream rawIn, File destDir) throws Exception {
         if (!destDir.exists()) destDir.mkdirs();
-        try (GZIPInputStream gis = new GZIPInputStream(new BufferedInputStream(new java.io.FileInputStream(tarGz)))) {
+        try (GZIPInputStream gis = new GZIPInputStream(rawIn)) {
             byte[] header = new byte[512];
             while (readFully(gis, header, 512) == 512) {
                 boolean allZero = true;
